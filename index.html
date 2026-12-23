@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QueueClock by pearstudio</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f5ea;--ink:#1d2414;--soft:#5c6650;--line:#cdd4bd;--pear:#b9d13f;--on:#1d2414}
+@media(prefers-color-scheme:dark){:root{--bg:#171b11;--ink:#eef2e2;--soft:#a5af96;--line:#3a4230}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 system-ui,sans-serif}
+main{max-width:460px;min-height:100vh;min-height:100dvh;margin:auto;padding:20px;display:flex;flex-direction:column;gap:18px}
+h1{font-size:18px;margin:0}
+p{margin:0}
+.soft{color:var(--soft);font-size:15px}
+#eta{font-size:clamp(46px,15vw,72px);font-weight:750;line-height:1.05;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.grow{flex:1;display:flex;flex-direction:column;justify-content:center;gap:8px}
+button,input{font:inherit;color:inherit;border:1px solid var(--line);background:transparent;border-radius:12px;padding:12px;min-height:48px}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--pear);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+.main{background:var(--pear);color:var(--on);border:0;font-weight:700;font-size:22px;min-height:130px;width:100%}
+.main:active{transform:scale(.985)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:grid;gap:8px;font-weight:600}
+input{font-size:28px;width:100%}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>QueueClock</h1>
+<form id="setup" class="grow">
+<label>How many people are in front of you?
+<input id="count" type="number" inputmode="numeric" min="1" max="999" required placeholder="12"></label>
+<p class="soft">Count anyone being served now.</p>
+<button class="main" style="min-height:72px">Start</button>
+</form>
+<section id="live" class="grow" hidden>
+<div class="grow">
+<p id="label" class="soft"></p>
+<p id="eta"></p>
+<p id="range"></p>
+<p id="detail" class="soft"></p>
+</div>
+<button id="served" class="main">Someone was served</button>
+<div class="row"><button id="left">Someone gave up</button><button id="cut">Someone cut in</button></div>
+<div class="row"><button id="undo">Undo</button><button id="reset">New queue</button></div>
+</section>
+<p class="soft">Made by pearstudio. Nothing leaves your device.</p>
+</main>
+<script>
+"use strict";
+// Gaps between taps are service times. The current unfinished gap only counts once it
+// makes the average slower, so the estimate grows when the queue gets stuck.
+function estimate(ahead, taps, now) {
+  if (ahead <= 0) return { done: true };
+  const n = taps.length - 1;
+  if (n < 1) return null;
+  const gaps = [];
+  for (let i = 1; i < taps.length; i++) gaps.push(taps[i] - taps[i - 1]);
+  const total = gaps.reduce((a, b) => a + b, 0);
+  const waiting = Math.max(0, now - taps[n]);
+  const plain = total / n;
+  const mean = Math.max(plain, (total + waiting) / (n + 1));
+  let sd = mean;
+  if (n >= 3) {
+    const v = gaps.reduce((a, g) => a + (g - plain) ** 2, 0) / (n - 1);
+    sd = Math.max(Math.sqrt(v), mean * 0.3);
+  }
+  const mid = (ahead - 1) * mean + Math.max(0, mean - waiting);
+  const spread = 1.28 * sd * Math.sqrt(ahead + ahead * ahead / n);
+  return { mid, low: Math.max(0, mid - spread), high: mid + spread, mean, n };
+}
+function span(ms) {
+  const m = Math.round(ms / 60000);
+  if (m < 1) return "under 1 min";
+  return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
+}
+const $ = id => document.getElementById(id), KEY = "pearstudio.queueclock";
+let s = null;
+try { s = JSON.parse(localStorage.getItem(KEY)); } catch {}
+if (!s || !Array.isArray(s.taps) || !Array.isArray(s.past)) s = null;
+function save() { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {} }
+function change(fn) {
+  s.past.push({ ahead: s.ahead, taps: s.taps.slice() });
+  s.past = s.past.slice(-20);
+  fn(); save(); draw();
+}
+function draw() {
+  $("setup").hidden = !!s; $("live").hidden = !s;
+  if (!s) return;
+  const now = Date.now(), e = estimate(s.ahead, s.taps, now);
+  const people = s.ahead + (s.ahead === 1 ? " person" : " people") + " in front of you";
+  $("label").textContent = people;
+  $("served").disabled = $("left").disabled = s.ahead <= 0;
+  $("undo").disabled = !s.past.length;
+  $("range").textContent = $("detail").textContent = "";
+  if (e && e.done) {
+    $("label").textContent = ""; $("eta").textContent = "Your turn";
+  } else if (!e) {
+    $("eta").textContent = "Watching";
+    $("range").textContent = s.taps.length ? "Tap once more for your first estimate." : "Tap each time someone is served. Two taps give an estimate.";
+  } else {
+    $("eta").textContent = span(e.mid);
+    const clock = new Date(now + e.mid).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    $("range").textContent = "Your turn around " + clock + ". Likely range: " + span(e.low) + " to " + span(e.high) + ".";
+    const sec = Math.round(e.mean / 1000);
+    $("detail").textContent = "Average " + (sec < 90 ? sec + " seconds" : (sec / 60).toFixed(1) + " minutes") + " per person" + (e.n < 3 ? ". Still a rough guess." : ".");
+  }
+}
+$("setup").onsubmit = ev => {
+  ev.preventDefault();
+  s = { ahead: Math.floor(+$("count").value), taps: [], past: [] };
+  save(); draw();
+};
+$("served").onclick = () => change(() => { s.ahead--; s.taps.push(Date.now()); });
+$("left").onclick = () => change(() => { s.ahead--; });
+$("cut").onclick = () => change(() => { s.ahead++; });
+$("undo").onclick = () => { Object.assign(s, s.past.pop()); save(); draw(); };
+$("reset").onclick = () => { s = null; save(); $("count").value = ""; draw(); };
+setInterval(draw, 1000);
+draw();
+</script>
+</body>
+</html>
